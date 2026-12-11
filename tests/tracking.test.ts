@@ -2,7 +2,7 @@ import { strict as assert } from 'node:assert'
 import { test } from 'node:test'
 import { defaultProfile,newParameter,newRule,starterData } from '../lib/catalog'
 import { backupSchema,emptyData,validValue,type Data,type Entry } from '../lib/schema'
-import { aggregate,dailyProgress,dayInZone,dayStatus,localInstant,program,ruleAt,sleepMinutes } from '../lib/tracking'
+import { aggregate,observations,dailyProgress,dayInZone,dayStatus,localInstant,program,ruleAt,sleepMinutes } from '../lib/tracking'
 import { smokeStats } from '../lib/analytics'
 
 const day='2026-06-03'
@@ -67,4 +67,37 @@ test('a disabled module is excluded from daily scoring',()=>{
   const moduleParameter={ ...p,category:'fitness' }
   const d={...data([e(100)]),profile:{...defaultProfile(day),modules:['nutrition'] as const},parameters:[moduleParameter]}
   assert.equal(dailyProgress({...d,profile:{...d.profile,modules:[...d.profile.modules]}},day).total,0)
+})
+
+test('custom weekday targets are independent of the normal weekday goal',()=>{
+  const revision={...r,weekdayTargets:[{day:3,operator:'gte' as const,target:70,upper:null}]}
+  const fixture={...data([e(80),e(80,'2026-06-04')]),rules:[revision]}
+  assert.equal(dayStatus(fixture,p,day),'complete')
+  assert.equal(dayStatus(fixture,p,'2026-06-04'),'partial')
+})
+
+test('weekly tracking only scores the last selected weekday',()=>{
+  const rule={...r,cadence:'weekly' as const,period:'weekly' as const,days:[1,3,5]}
+  const fixture={...data([e(100)]),rules:[rule]}
+  assert.equal(dayStatus(fixture,p,day),'unscheduled')
+  assert.equal(dayStatus(fixture,p,'2026-06-05'),'complete')
+})
+
+test('dated aggregation changes and archive periods retain prior evaluations',()=>{
+  const next={...r,id:crypto.randomUUID(),effective:'2026-06-04',aggregation:'latest' as const}
+  const fixture={...data([e(60),e(60),e(60,'2026-06-04')]),rules:[{...r,aggregation:'sum' as const},next]}
+  assert.equal(dayStatus(fixture,p,day),'complete')
+  assert.equal(dayStatus(fixture,p,'2026-06-04'),'partial')
+  assert.equal(dayStatus(fixture,{...p,archiveHistory:[{start:'2026-06-04',end:'2026-06-05'}]},'2026-06-04'),'unscheduled')
+})
+
+test('manual nutrition totals replace meal totals for the same day and nutrient',()=>{
+  const calories={...p,template:'calories',kind:'decimal' as const}
+  const meal=(nutrition:number|null)=>({
+    id:crypto.randomUUID(),kind:'meal' as const,date:day,parentId:null,
+    data:{title:'Test öğün',type:'meal' as const,calories:nutrition,protein:null,carbohydrate:null,fat:null,fiber:null,note:''},
+  })
+  const fixture={...data([]),parameters:[calories],documents:[meal(250),meal(350),meal(null)]}
+  assert.equal(aggregate(observations(fixture,calories),'latest'),600)
+  assert.equal(aggregate(observations({...fixture,entries:[e(0)]},calories),'latest'),0)
 })

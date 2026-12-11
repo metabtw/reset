@@ -31,3 +31,5 @@ npm run test:e2e
 Varsayılan Playwright doğrulaması örnek çalışma alanını ve yetkisiz erişimi kullanır. Bir Supabase örneği yapılandırıldığında, test hesabı senaryoları `RESET_TEST_SUPABASE_URL`, `RESET_TEST_SUPABASE_PUBLISHABLE_KEY` ve `RESET_TEST_SUPABASE_SECRET_KEY` ile etkinleşir. Bunları yalnızca yalıtılmış test projesi için kullan. SQL testi, migration, iki kullanıcı arasındaki RLS ve Storage yol politikalarını gömülü PostgreSQL üzerinde sınar.
 
 [Ürün kapsamı](docs/PRODUCT_SPEC.md) · [Mimari](docs/ARCHITECTURE.md) · [Veritabanı](docs/DATABASE.md) · [Geliştirme planı](docs/DEVELOPMENT_PLAN.md) · [Dağıtım](docs/DEPLOYMENT.md)
+
+Özel dosya akışını doğrulamak için test Supabase projesinde migration’ları uygula ve uygulamayı aynı projeye bağla. Ardından aynı test anahtarlarıyla `RESET_TEST_STORAGE=1 npm run test:e2e` çalıştır. Test, yalıtılmış geçici hesaplar oluşturur ve test sonunda kaldırır.

@@ -1,7 +1,7 @@
 import { addDays, differenceInCalendarDays, format, parseISO, startOfWeek, endOfWeek, startOfMonth, endOfMonth } from 'date-fns'
 import { tr } from 'date-fns/locale'
 import { TZDate } from '@date-fns/tz'
-import { sections,type Data,type Entry,type Parameter,type Profile,type Rule } from './schema'
+import { sections,type DomainDocument,type Data,type Entry,type Parameter,type Profile,type Rule } from './schema'
 
 export const missing = 'Henüz veri girilmedi'
 export const formatNumber = (n: number) => new Intl.NumberFormat('tr-TR', { maximumFractionDigits: 1 }).format(n)
@@ -21,23 +21,81 @@ export function program(profile: Profile, today: string) {
   return { day, remaining: profile.duration - day, percent: Math.round(day / profile.duration * 100) }
 }
 
-export function ruleAt(rules: Rule[], parameterId: string, date: string) {
-  return rules.filter(r => r.parameterId === parameterId && r.effective <= date && (!r.until || r.until >= date))
-    .sort((a, b) => b.effective.localeCompare(a.effective))[0]
+const revisionCache=new WeakMap<Rule[],Map<string,Rule[]>>()
+function parameterRules(rules:Rule[], parameterId:string) {
+  let lookup=revisionCache.get(rules)
+  if(!lookup) {
+    lookup=new Map()
+    for(const rule of rules){
+      const list=lookup.get(rule.parameterId)
+      if(list)list.push(rule)
+      else lookup.set(rule.parameterId,[rule])
+    }
+    for(const list of lookup.values())list.sort((a,b)=>b.effective.localeCompare(a.effective))
+    revisionCache.set(rules,lookup)
+  }
+  return lookup.get(parameterId)??[]
 }
 
-export function scheduled(p: Parameter, rule: Rule | undefined, date: string) {
-  return p.start <= date && (!p.end || date <= p.end) && (!p.archivedOn || date < p.archivedOn)
+export function revisionAt(rules: Rule[], parameterId: string, date: string) {
+  return parameterRules(rules,parameterId).find(rule=>rule.effective<=date&&(!rule.until||rule.until>=date))
+}
+
+export function ruleAt(rules: Rule[], parameterId: string, date: string) {
+  const revision=revisionAt(rules,parameterId,date)
+  if(!revision) return undefined
+  const config=parameterRules(rules,parameterId).find(candidate=>candidate.effective<=date&&candidate.cadence)??revision
+  const weekday=revision.weekdayTargets?.find(target=>target.day===parseISO(date).getDay())
+  return {...revision,cadence:config.cadence,aggregation:config.aggregation,trackingStart:config.trackingStart,trackingEnd:config.trackingEnd,
+    ...(weekday?{operator:weekday.operator,target:weekday.target,upper:weekday.upper}:{})}
+}
+
+export function archived(p: Parameter, date: string) {
+  return Boolean((p.archivedOn && date >= p.archivedOn)
+    || p.archiveHistory?.some(span => date >= span.start && date < span.end))
+}
+
+export function trackingBounds(p: Parameter, rule: Rule | undefined) {
+  return {start:rule?.trackingStart ?? p.start, end:rule?.trackingEnd === undefined ? p.end : rule.trackingEnd}
+}
+
+function allowedDate(p: Parameter, rule: Rule | undefined, date: string) {
+  const {start,end}=trackingBounds(p,rule)
+  return date >= start && (!end || date <= end) && !archived(p,date)
     && (!rule || rule.days.includes(parseISO(date).getDay()))
 }
 
-export function periodBounds(rule: Rule, day: string): [string, string] {
+export function scheduled(p: Parameter, rule: Rule | undefined, date: string) {
+  if (!allowedDate(p,rule,date)) return false
+  const cadence = rule?.cadence ?? p.trackingFrequency
+  if (cadence === 'daily') return true
+  const {start,end}=trackingBounds(p,rule)
+  if (cadence === 'custom' && !end) return false
+  const [,periodEnd] = bounds(cadence,date,start,end)
+  const last = [periodEnd,end].filter((d): d is string => !!d).sort()[0]
+  if (date > last) return false
+  // One check-in per interval. The last selected weekday leaves the full interval available for logging.
+  for (let candidate=last; candidate>date; candidate=shift(candidate,-1)) {
+    if (allowedDate(p,rule,candidate)) return false
+  }
+  return true
+}
+
+function bounds(period: Rule['period'], day: string, customStart?: string | null, customEnd?: string | null): [string,string] {
   const d = parseISO(day)
   const key = (n: Date) => format(n, 'yyyy-MM-dd')
-  if (rule.period === 'weekly') return [key(startOfWeek(d, { weekStartsOn: 1 })), key(endOfWeek(d, { weekStartsOn: 1 }))]
-  if (rule.period === 'monthly') return [key(startOfMonth(d)), key(endOfMonth(d))]
-  if (rule.period === 'custom') return [rule.rangeStart ?? day, rule.rangeEnd ?? day]
+  if (period === 'weekly') return [key(startOfWeek(d, { weekStartsOn: 1 })), key(endOfWeek(d, { weekStartsOn: 1 }))]
+  if (period === 'monthly') return [key(startOfMonth(d)), key(endOfMonth(d))]
+  if (period === 'custom') return [customStart ?? day, customEnd ?? day]
   return [day, day]
+}
+
+export function periodBounds(rule: Rule, day: string) {
+  return bounds(rule.period,day,rule.rangeStart,rule.rangeEnd)
+}
+
+export function revisionSettings(p: Parameter) {
+  return {cadence:p.trackingFrequency, aggregation:p.aggregation, trackingStart:p.start, trackingEnd:p.end}
 }
 
 export function aggregate(entries: Entry[], method: Parameter['aggregation']) {
@@ -68,15 +126,21 @@ export function goalMet(value: ReturnType<typeof aggregate>, rule: Rule): boolea
 export function dayStatus(data: Data, p: Parameter, day: string) {
   const rule = ruleAt(data.rules, p.id, day)
   if (!scheduled(p, rule, day)) return 'unscheduled'
-  const [start, end] = rule ? periodBounds(rule, day) : [day, day]
+  const tracking = trackingBounds(p,rule)
+  const [start, end] = rule && rule.operator !== 'none' ? periodBounds(rule, day)
+    : bounds(rule?.cadence ?? p.trackingFrequency,day,tracking.start,tracking.end)
   if (day < start || day > end) return 'unscheduled'
-  const entries = observations(data,p).filter(e => e.date >= start && e.date <= day && e.date <= end)
-  const value = aggregate(entries, p.aggregation)
+  const entries = observations(data,p).filter(e => e.date >= start && e.date >= tracking.start && e.date <= day && !archived(p,e.date))
+  const value = aggregate(entries, rule?.aggregation ?? p.aggregation)
   if (value === null) return 'missing'
   if (!rule || rule.operator === 'none') return 'recorded'
   if (goalMet(value, rule)) return 'complete'
   if (typeof value === 'number' && value > 0 && rule.operator === 'gte' && (rule.target ?? 0) > value) return 'partial'
   return 'incomplete'
+}
+
+export function parameterPrivate(p: Parameter) {
+  return p.private || p.category==='private'
 }
 
 export function parameterEnabled(p: Parameter, profile: Profile | null) {
@@ -86,7 +150,7 @@ export function parameterEnabled(p: Parameter, profile: Profile | null) {
 }
 
 export function dailyProgress(data: Data, day: string) {
-  const statuses = data.parameters.filter(p => p.scored && !p.private && parameterEnabled(p,data.profile) && ruleAt(data.rules, p.id, day)?.operator !== 'none')
+  const statuses = data.parameters.filter(p => p.scored && !parameterPrivate(p) && parameterEnabled(p,data.profile) && !['none',undefined].includes(ruleAt(data.rules, p.id, day)?.operator))
     .map(p => dayStatus(data, p, day)).filter(s => s !== 'unscheduled' && s !== 'recorded')
   const completed = statuses.filter(s => s === 'complete').length
   return { completed, total: statuses.length, percent: statuses.some(s=>s!=='missing') ? Math.round(completed / statuses.length * 100) : null }
@@ -108,14 +172,60 @@ export function derivedParameter(p: Parameter) {
   return ['sleep-minutes','reading-pages','reading-minutes','workout-sessions'].includes(p.template??'')
 }
 
+const documentCache = new WeakMap<Data,Map<string,DomainDocument[]>>()
+export function documentsOn(data:Data,day:string) {
+  let index=documentCache.get(data)
+  if(!index) {
+    index=new Map()
+    for(const doc of data.documents) {
+      const collection=index.get(doc.date)
+      if(collection)collection.push(doc)
+      else index.set(doc.date,[doc])
+    }
+    documentCache.set(data,index)
+  }
+  return index.get(day)??[]
+}
+
+export const mealMetrics = ['calories','protein','carbohydrate','fat','fiber','produce'] as const
+type MealMetric = typeof mealMetrics[number]
+export function isMealMetric(key:string|null):key is MealMetric {
+  return mealMetrics.some(metric=>metric===key)
+}
+const observationCache = new WeakMap<Data,Map<string,Entry[]>>()
+
 export function observations(data: Data, p: Parameter): Entry[] {
-  if (!derivedParameter(p)) return data.entries.filter(entry=>entry.parameterId===p.id)
-  return data.documents.flatMap(doc=>{
+  let index=observationCache.get(data)
+  if(!index) {
+    index=new Map()
+    observationCache.set(data,index)
+  }
+  const cached=index.get(p.id)
+  if(cached) return cached
+  const manual=data.entries.filter(entry=>entry.parameterId===p.id)
+  const manualDays=new Set(manual.map(e=>e.date))
+  const metric=p.template
+  const fromDocuments=derivedParameter(p)||isMealMetric(metric)
+  const entries=fromDocuments?data.documents.flatMap(doc=>{
     let value: number | null = null
     if(p.template==='sleep-minutes'&&doc.kind==='sleep'&&!doc.data.nap) value=sleepMinutes(doc.data.onset,doc.data.wake)
     if(p.template==='reading-pages'&&doc.kind==='reading') value=doc.data.pages
     if(p.template==='reading-minutes'&&doc.kind==='reading') value=doc.data.duration
     if(p.template==='workout-sessions'&&doc.kind==='workout') value=doc.data.restDay?0:1
+    if(isMealMetric(metric)&&doc.kind==='meal'&&!manualDays.has(doc.date)) value=doc.data[metric]??null
     return value===null?[]:[{id:doc.id,parameterId:p.id,date:doc.date,timestamp:null,value,note:''}]
-  })
+  }):[]
+  if(isMealMetric(metric)) {
+    const daily=new Map<string,Entry>()
+    for(const entry of entries) {
+      const previous=daily.get(entry.date)
+      daily.set(entry.date,{...entry,value:Number(previous?.value??0)+Number(entry.value)})
+    }
+    const combined=[...manual,...daily.values()]
+    index.set(p.id,combined)
+    return combined
+  }
+  const combined=derivedParameter(p)?entries:manual
+  index.set(p.id,combined)
+  return combined
 }

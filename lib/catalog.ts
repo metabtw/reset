@@ -1,5 +1,5 @@
 import { emptyData, cardIds, sections, type Data, type Profile, type Parameter, type Rule } from './schema'
-import { dayInZone, localInstant, shift } from './tracking'
+import { dayInZone, localInstant, revisionSettings, shift } from './tracking'
 
 export const moduleNames = {
   sleep: 'Uyku', fitness: 'Fitness', nutrition: 'Beslenme', smoking: 'Sigara Takibi',
@@ -37,7 +37,7 @@ export const newParameter = (start: string, category = 'genel'): Parameter => ({
   private:category === 'private', archivedOn:null, position:0, routine:null, template:null,
 })
 export function newRule(p: Parameter, effective: string): Rule {
-  return { id:crypto.randomUUID(), parameterId:p.id, effective, until:null, days:[0,1,2,3,4,5,6],
+  return { ...revisionSettings(p),id:crypto.randomUUID(), parameterId:p.id, effective, until:null, days:[0,1,2,3,4,5,6],
     operator:p.kind === 'boolean' ? 'complete' : 'none', target:null, upper:null, period:'daily', rangeStart:null, rangeEnd:null }
 }
 
@@ -99,6 +99,7 @@ export function starterData(profile: Profile): Data {
     if (moduleKey !== 'genel' && !profile.modules.some(m => m === moduleKey)) continue
     const p: Parameter = { ...newParameter(profile.start,category), name, kind, unit, icon, color, template:key,
       multiple:kind === 'counter', aggregation:kind === 'counter'||['sleep-minutes','reading-pages','reading-minutes','workout-sessions'].includes(key) ? 'sum' : 'latest',
+      step:['measurement','decimal'].includes(kind)?0.1:1,min:['measurement','integer','decimal'].includes(kind)?0:null,
       pinned:['water','screen','weight'].includes(key), scored:!!routine, position:parameters.length, routine:routine ?? null }
     const r = { ...newRule(p,profile.start), target:target ?? null, operator:operator ?? 'none' } satisfies Rule
     if(key==='sleep-minutes') r.upper=540

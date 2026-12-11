@@ -20,21 +20,39 @@ export const parameterSchema = z.object({
   options: z.array(short.min(1)).max(100), multiple: z.boolean(),
   start: date, end: date.nullable(), reminder: time.nullable(), trackingFrequency: z.enum(periods),
   priority: z.number().int().min(0).max(10000), pinned: z.boolean(), scored: z.boolean(),
-  private: z.boolean(), archivedOn: date.nullable(), position: z.number().int().nonnegative(),
+  private: z.boolean(), archivedOn: date.nullable(), archiveHistory: z.array(z.object({start:date,end:date}).refine(span=>span.start<span.end)).max(1000).optional(), position: z.number().int().nonnegative(),
   routine: z.enum(routines).nullable(), template: short.nullable(),
 }).refine(p => p.min === null || p.max === null || p.min <= p.max, 'Alt sınır üst sınırı aşamaz.')
+  .refine(p => p.category!=='private' || p.private, 'Özel alan parametreleri gizli kalır.')
+  .refine(p => p.trackingFrequency!=='custom'||p.end!==null,'Özel takip sıklığı için bitiş tarihi seç.')
   .refine(p => !p.end || p.end >= p.start, 'Bitiş tarihi başlangıçtan önce olamaz.')
   .refine(p => !['single','multiple'].includes(p.kind) || p.options.length > 0, 'En az bir seçenek ekle.')
   .refine(p => p.defaultValue === null || validValue(p, p.defaultValue), 'Varsayılan değer geçersiz.')
 
+const targetFields = { operator: z.enum(operators), target: optionalNumber, upper: optionalNumber }
+function hasTarget(rule: {operator: typeof operators[number];target:number|null}) {
+  return ['none','complete'].includes(rule.operator) || rule.target !== null
+}
+function validUpper(rule: {operator: typeof operators[number];target:number|null;upper:number|null}) {
+  return rule.operator !== 'between' || (rule.upper !== null && rule.target !== null && rule.upper >= rule.target)
+}
+const weekdayTarget = z.object({ day:z.number().int().min(0).max(6), ...targetFields })
+  .refine(hasTarget,'Hedef değerini gir.')
+  .refine(validUpper,'Hedef üst sınırı geçersiz.')
+
 export const ruleSchema = z.object({
   id, parameterId: id, effective: date, until: date.nullable(), days: z.array(z.number().int().min(0).max(6)).max(7),
-  operator: z.enum(operators), period: z.enum(periods), target: optionalNumber, upper: optionalNumber,
-  rangeStart: date.nullable(), rangeEnd: date.nullable(),
+  ...targetFields, period: z.enum(periods), rangeStart: date.nullable(), rangeEnd: date.nullable(),
+  cadence: z.enum(periods).optional(), aggregation: z.enum(aggregates).optional(),
+  trackingStart: date.optional(), trackingEnd: date.nullable().optional(),
+  weekdayTargets: z.array(weekdayTarget).max(7).optional(),
 }).refine(r => !r.until || r.until >= r.effective, 'Hedef bitiş tarihi geçersiz.')
+  .refine(r => !r.trackingStart || !r.trackingEnd || r.trackingStart <= r.trackingEnd, 'Takip aralığı geçersiz.')
   .refine(r => r.period !== 'custom' || !!(r.rangeStart && r.rangeEnd && r.rangeStart <= r.rangeEnd), 'Hedef aralığı geçersiz.')
-  .refine(r => ['none','complete'].includes(r.operator) || r.target !== null, 'Hedef değerini gir.')
-  .refine(r => r.operator !== 'between' || (r.upper !== null && r.target !== null && r.upper >= r.target), 'Hedef üst sınırı geçersiz.')
+  .refine(r => r.cadence !== 'custom' || !!(r.trackingStart && r.trackingEnd), 'Özel takip sıklığı için başlangıç ve bitiş tarihi seç.')
+  .refine(r => !r.weekdayTargets?.length || (r.period==='daily' && new Set(r.weekdayTargets.map(t=>t.day)).size===r.weekdayTargets.length), 'Günlere özel hedefler günlük hedeflere eklenebilir.')
+  .refine(hasTarget,'Hedef değerini gir.')
+  .refine(validUpper,'Hedef üst sınırı geçersiz.')
 
 export const entrySchema = z.object({
   id, parameterId: id, date, timestamp: z.iso.datetime({ offset: true }).nullable(), value: jsonValue, note: z.string().max(8000),
@@ -67,12 +85,12 @@ const rating = z.number().int().min(1).max(5)
 const instant = z.iso.datetime({ offset: true })
 export const documentPayload = {
   sleep: z.object({ bed: instant, onset: instant, wake: instant, nap: z.boolean(), quality: rating.nullable(), awakenings: z.number().int().min(0).max(100).nullable(), energy: rating.nullable(), caffeine: time.nullable(), phone: minutes.nullable(), note }).refine(d => Date.parse(d.onset) >= Date.parse(d.bed) && Date.parse(d.wake) > Date.parse(d.onset) && Date.parse(d.wake) - Date.parse(d.onset) <= 86400000, 'Uyku saatlerini kontrol et.'),
-  book: z.object({ title, author: short, pages: z.number().int().positive().max(50000), current: z.number().int().min(0), status: z.enum(['want','reading','complete']), start: date.nullable(), completed: date.nullable(), rating: rating.nullable(), quote: note, note }).refine(b => b.current <= b.pages, 'Sayfa numarası kitabın sayfa sayısını aşamaz.'),
+  book: z.object({ title, coverKey:id.optional(), author: short, pages: z.number().int().positive().max(50000), current: z.number().int().min(0), status: z.enum(['want','reading','complete']), start: date.nullable(), completed: date.nullable(), rating: rating.nullable(), quote: note, note }).refine(b => b.current <= b.pages, 'Sayfa numarası kitabın sayfa sayısını aşamaz.'),
   reading: z.object({ book: id, pages: z.number().int().positive().max(50000), duration: minutes, note }),
   exercise: z.object({ title, category: short, note }),
   plan: z.object({ title, days: z.array(z.number().int().min(0).max(6)).max(7), exercises: z.array(id).max(100), note }),
   workout: z.object({ title, plan: id.nullable(), duration: minutes, cardio: minutes, restDay: z.boolean(), sets: z.array(z.object({ exercise: id, reps: z.number().int().min(0).max(2000), weight: z.number().min(0).max(2000), rest: minutes, note })).max(100), note }),
-  meal: z.object({ title, type: z.enum(['meal','snack']), calories: z.number().min(0).max(20000), protein: z.number().min(0).max(2000), carbohydrate: z.number().min(0).max(3000), fat: z.number().min(0).max(2000), fiber: z.number().min(0).max(2000), note }),
+  meal: z.object({ title, type: z.enum(['meal','snack']), calories: z.number().min(0).max(20000).nullable(), protein: z.number().min(0).max(2000).nullable(), carbohydrate: z.number().min(0).max(3000).nullable(), fat: z.number().min(0).max(2000).nullable(), fiber: z.number().min(0).max(2000).nullable(), produce:z.number().min(0).max(1000).nullish(), note }),
   product: z.object({ title, type: z.enum(['skin','hair','dental']), stock: z.number().int().min(0).max(10000), days: z.array(z.number().int().min(0).max(6)).max(7), time: time.nullable(), replacement: date.nullable(), note }),
   journal: z.object({ mood: rating.nullable(), energy: rating.nullable(), stress: rating.nullable(), motivation: rating.nullable(), achievements: note, challenges: note, well: note, tomorrow: note, note }),
   urge: z.object({ intensity: rating, trigger: short, mood: short, stress: rating, boredom: rating, alternative: short, control: rating, note }),

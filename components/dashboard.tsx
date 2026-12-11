@@ -6,18 +6,18 @@ import { useLife } from './shell'
 import { Button } from './ui/button'
 import { Empty, Ring } from './page-parts'
 import { TrendChart } from './charts'
-import { aggregate,dailyProgress,dateLabel,dayList,dayStatus,derivedParameter,formatNumber,formatValue,missing,observations,parameterEnabled,program,ruleAt,scheduled,shift,sleepMinutes } from '@/lib/tracking'
-import { routineNames } from '@/lib/catalog'
+import { parameterPrivate, aggregate,dailyProgress,dateLabel,dayList,dayStatus,derivedParameter,formatNumber,formatValue,missing,observations,parameterEnabled,program,ruleAt,scheduled,shift,sleepMinutes,timezoneHour } from '@/lib/tracking'
+import { moduleNames,routineNames } from '@/lib/catalog'
 import { routines, type Parameter } from '@/lib/schema'
-import { getIcon } from './icons'
+import { getIcon,moduleIcons } from './icons'
 
 export function Dashboard() {
-  const {data,profile,today,open,save,navigate,notice} = useLife()
+  const {data,profile,today,demo,open,save,navigate,notice} = useLife()
   const [routine,setRoutine] = useState<(typeof routines)[number]>('morning')
   const reduce = useReducedMotion()
   const progress = program(profile,today)
   const score = dailyProgress(data,today)
-  const visibleParameters = data.parameters.filter(p=>!p.archivedOn&&!p.private&&parameterEnabled(p,profile))
+  const visibleParameters = data.parameters.filter(p=>!p.archivedOn&&!parameterPrivate(p)&&parameterEnabled(p,profile))
   const metric = (key:string) => visibleParameters.find(p=>p.template===key&&p.pinned)
   const water = metric('water')
   const screen = metric('screen')
@@ -40,7 +40,8 @@ export function Dashboard() {
   const [wakeHour,wakeMinute] = profile.wake.split(':').map(Number)
   const [bedHour,bedMinute] = profile.bedtime.split(':').map(Number)
   const sleepTarget = (wakeHour*60+wakeMinute-bedHour*60-bedMinute+1440)%1440
-  const greeting = 'Merhaba'
+  const hour=timezoneHour(profile.timezone)
+  const greeting=demo?'Merhaba':hour<12?'Günaydın':hour<18?'Merhaba':'İyi akşamlar'
   const toggle = async (p:Parameter) => {
     const existing = data.entries.find(e=>e.parameterId===p.id&&e.date===today)
     try {
@@ -85,5 +86,12 @@ export function Dashboard() {
   return <>
     <div className="dashboard-heading"><div><div className="date-line"><CalendarDays size={16}/> {dateLabel(today,'d MMMM yyyy, EEEE')}</div><h1>{greeting}, {profile.name.split(' ')[0]}<span>.</span></h1><p>Bugünkü ilerlemeni ve planlı rutinlerini takip et.</p></div><Button variant="outline" className="dashboard-settings" onClick={()=>navigate('settings')}><Settings2 size={17}/> Panoyu özelleştir</Button></div>
     <div className="dashboard-grid">{order.map(card=><div key={card.key} className={'dashboard-slot slot-'+card.key}>{cards[card.key]}</div>)}</div>
+    {profile.modules.some(module=>module!=='private')&&<section className="spaced" aria-label="Takip modülleri">
+      <div className="section-heading"><h2>Takip modülleri</h2></div>
+      <div className="dashboard-modules">{profile.modules.filter(module=>module!=='private').map(module=>{
+        const Icon=moduleIcons[module]
+        return <button className="card quick-tile" key={module} onClick={()=>navigate(module)}><Icon size={18}/>{moduleNames[module]}</button>
+      })}</div>
+    </section>}
   </>
 }

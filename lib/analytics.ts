@@ -1,41 +1,45 @@
 import type { Data,Parameter,Profile } from './schema'
-import { aggregate,dailyProgress,dayList,observations,sleepMinutes } from './tracking'
+import { parameterPrivate, aggregate,dailyProgress,dayList,documentsOn,observations,ruleAt,sleepMinutes } from './tracking'
 
 export const domainSeries = {
-  sleep:'Uyku süresi', wake:'Uyanma saati', savings:'Tahmini sigara tasarrufu', recovered:'Kazanılan ekran süresi',
+  sleep:'Uyku süresi', wake:'Uyanma saati', wakeOffset:'Uyanma tutarlılığı', savings:'Tahmini sigara tasarrufu', recovered:'Kazanılan ekran süresi',
   reading:'Okunan sayfa', workout:'Antrenman sıklığı', completion:'Rutin tutarlılığı', mood:'Ruh hali', energy:'Enerji',
 } as const
 type Series = keyof typeof domainSeries
 
 export function parameterDay(data:Data, p:Parameter|undefined, day:string) {
   if(!p)return null
-  const value=aggregate(observations(data,p).filter(e=>e.date===day),p.aggregation)
+  const value=aggregate(observations(data,p).filter(e=>e.date===day),ruleAt(data.rules,p.id,day)?.aggregation??p.aggregation)
   return typeof value==='number'?value:typeof value==='boolean'?Number(value):null
 }
 export function seriesDay(data:Data, profile:Profile, key:string, day:string):number|null {
-  const documents=data.documents.filter(d=>d.date===day)
-  const byTemplate=(template:string)=>parameterDay(data,data.parameters.find(p=>p.template===template&&!p.private),day)
+  const documents=documentsOn(data,day)
+  const byTemplate=(template:string)=>parameterDay(data,data.parameters.find(p=>p.template===template&&!parameterPrivate(p)),day)
   switch(key as Series){
     case 'sleep': {
       const rows=documents.filter(d=>d.kind==='sleep'&&!d.data.nap)
       return rows.length?rows.reduce((sum,d)=>d.kind==='sleep'?sum+sleepMinutes(d.data.onset,d.data.wake):sum,0):null
     }
-    case 'wake': {
+    case 'wake':case 'wakeOffset': {
       const session=documents.find(d=>d.kind==='sleep'&&!d.data.nap)
       if(session?.kind!=='sleep')return null
       const parts=new Intl.DateTimeFormat('tr-TR',{hour:'2-digit',minute:'2-digit',hourCycle:'h23',timeZone:profile.timezone}).format(new Date(session.data.wake)).split(':').map(Number)
-      return parts[0]*60+parts[1]
+      const clock=parts[0]*60+parts[1]
+      if(key==='wake')return clock
+      const [hour,minute]=profile.wake.split(':').map(Number)
+      const difference=Math.abs(clock-hour*60-minute)
+      return Math.min(difference,1440-difference)
     }
     case 'savings': {const value=byTemplate('cigarettes');return value===null?null:(profile.smokingBaseline-value)*profile.packPrice/profile.packCount}
     case 'recovered': {const value=byTemplate('screen');return value===null?null:profile.screenBaseline-value}
     case 'reading':{const rows=documents.filter(d=>d.kind==='reading');return rows.length?rows.reduce((sum,d)=>d.kind==='reading'?sum+d.data.pages:sum,0):null}
     case 'workout':{const rows=documents.filter(d=>d.kind==='workout');return rows.length?rows.filter(d=>d.kind==='workout'&&!d.data.restDay).length:null}
-    case 'completion':return data.entries.some(e=>e.date===day&&data.parameters.some(p=>p.id===e.parameterId&&p.scored&&!p.private))?dailyProgress(data,day).percent:null
+    case 'completion':return dailyProgress(data,day).percent
     case 'mood':case 'energy': {
       const doc=documents.find(d=>d.kind==='journal')
       return doc?.kind==='journal'?doc.data[key as 'mood'|'energy']:null
     }
-    default:return parameterDay(data,data.parameters.find(p=>p.id===key&&!p.private),day)
+    default:return parameterDay(data,data.parameters.find(p=>p.id===key&&!parameterPrivate(p)),day)
   }
 }
 export function mean(values:(number|null)[]) {

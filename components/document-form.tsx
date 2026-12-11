@@ -5,6 +5,7 @@ import { useLife } from './shell'
 import { Button } from './ui/button'
 import { documentSchema,type DocumentKind,type DomainDocument } from '@/lib/schema'
 import { dayInZone,localInstant,shift } from '@/lib/tracking'
+import { measurementUnit } from '@/lib/measurements'
 import { weekdays } from '@/lib/catalog'
 import { TZDate } from '@date-fns/tz'
 import { format } from 'date-fns'
@@ -26,7 +27,7 @@ const fields:Record<DocumentKind,Field[]> = {
   plan:[title('Plan adı'),{key:'days',label:'Antrenman günleri',kind:'days'},{key:'exercises',label:'Egzersizler',kind:'exercises'},note],
   workout:[title('Antrenman adı'),{key:'plan',label:'Antrenman planı',kind:'plan'},number('duration','Toplam süre (dk)',0,1440),number('cardio','Kardiyo (dk)',0,1440),
     {key:'restDay',label:'Dinlenme günü',kind:'checkbox'},{key:'sets',label:'Setler',kind:'sets'},note],
-  meal:[title('Yiyecek veya öğün adı'),{key:'type',label:'Tür',options:{meal:'Öğün',snack:'Atıştırma'},fallback:'meal'},number('calories','Kalori (kcal)'),number('protein','Protein (g)'),number('carbohydrate','Karbonhidrat (g)'),number('fat','Yağ (g)'),number('fiber','Lif (g)'),note],
+  meal:[title('Yiyecek veya öğün adı'),{key:'type',label:'Tür',options:{meal:'Öğün',snack:'Atıştırma'},fallback:'meal'},optionalNumber('calories','Kalori (kcal)',20000),optionalNumber('protein','Protein (g)',2000),optionalNumber('carbohydrate','Karbonhidrat (g)',3000),optionalNumber('fat','Yağ (g)',2000),optionalNumber('fiber','Lif (g)',2000),optionalNumber('produce','Meyve ve sebze (porsiyon)',1000),note],
   product:[title('Ürün adı'),{key:'type',label:'Bakım kategorisi',options:{skin:'Cilt',hair:'Saç',dental:'Diş'},fallback:'skin'},number('stock','Stok adedi',1,10000),{key:'days',label:'Uygulama günleri',kind:'days'},{key:'time',label:'Uygulama saati',kind:'time'},{key:'replacement',label:'Yenileme tarihi',kind:'date'},note],
   journal:[optionalRating('mood','Ruh hali'),optionalRating('energy','Enerji'),optionalRating('stress','Stres'),optionalRating('motivation','Motivasyon'),{key:'achievements',label:'Bugünkü başarılar',kind:'textarea'},{key:'challenges',label:'Zorluklar',kind:'textarea'},
     {key:'well',label:'Neler iyi gitti?',kind:'textarea'},{key:'tomorrow',label:'Yarın neyi iyileştirebilirim?',kind:'textarea'},note],
@@ -50,6 +51,7 @@ export function DocumentForm({kind,existing,day,onClose}:{kind:DocumentKind;exis
   const [message,setMessage] = useState('')
   const [busy,setBusy] = useState(false)
   const set=(key:string,value:unknown)=>setValues(old=>({...old,[key]:value}))
+  const weightUnit=measurementUnit('kg',profile.units)
   const exercises=data.documents.filter(d=>d.kind==='exercise')
   const submit=async(e:FormEvent)=>{
     e.preventDefault()
@@ -76,7 +78,7 @@ export function DocumentForm({kind,existing,day,onClose}:{kind:DocumentKind;exis
         return <div className="wide form-stack" key={f.key}><h3>Setler</h3>{sets.map((s,i)=><div className="card panel form-grid" key={i}>
           <label className="wide">Egzersiz<select required value={s.exercise} onChange={e=>edit(i,{exercise:e.target.value})}>{exercises.map(x=><option value={x.id} key={x.id}>{x.data.title}</option>)}</select></label>
           <label>Tekrar<input type="number" min="0" value={s.reps} onChange={e=>edit(i,{reps:e.target.valueAsNumber})}/></label>
-          <label>Ağırlık (kg)<input type="number" step=".1" min="0" value={s.weight} onChange={e=>edit(i,{weight:e.target.valueAsNumber})}/></label>
+          <label>Ağırlık ({weightUnit.label})<input type="number" step="any" min="0" value={Math.round(s.weight*weightUnit.factor*1000)/1000} onChange={e=>edit(i,{weight:e.target.valueAsNumber/weightUnit.factor})}/></label>
           <label>Dinlenme (dk)<input type="number" min="0" value={s.rest} onChange={e=>edit(i,{rest:e.target.valueAsNumber})}/></label>
           <label>Set notu<input value={s.note} onChange={e=>edit(i,{note:e.target.value})}/></label>
           <Button type="button" variant="outline" onClick={()=>set(f.key,sets.filter((_,j)=>i!==j))}>Seti kaldır</Button>

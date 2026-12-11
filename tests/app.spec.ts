@@ -48,3 +48,26 @@ test('desktop parameter creation, goal editing, historical navigation and export
   await page.getByRole('button',{name:'JSON yedeği'}).click()
   expect((await download).suggestedFilename()).toBe('reset-yedek-v1.json')
 })
+
+test('the PWA serves a static offline page and keeps account routes out of the cache',async({page,context,request,browserName})=>{
+  test.skip(browserName!=='chromium','Service worker assertion uses Chromium.')
+  const manifest=await (await request.get('/manifest.webmanifest')).json()
+  expect(manifest.display).toBe('standalone')
+  expect(manifest.lang).toBe('tr')
+  expect(manifest.icons.map((icon:{sizes:string})=>icon.sizes)).toContain('512x512')
+  await page.setViewportSize({width:390,height:844})
+  await page.goto('/demo')
+  await page.evaluate(()=>navigator.serviceWorker.ready.then(()=>true))
+  await page.reload()
+  await expect.poll(()=>page.evaluate(()=>Boolean(navigator.serviceWorker.controller))).toBe(true)
+  const contents=await page.evaluate(async()=>{
+    const cache=await caches.open('reset-shell-v1')
+    return (await cache.keys()).map(request=>new URL(request.url).pathname).sort()
+  })
+  expect(contents).toEqual(['/icons/icon-192.png','/offline.html'])
+  await context.setOffline(true)
+  try{
+    await page.goto('/calendar')
+    await expect(page.getByRole('heading',{name:'Çevrimdışısın'})).toBeVisible()
+  }finally{await context.setOffline(false)}
+})

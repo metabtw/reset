@@ -10,6 +10,7 @@ import { ProfileForm } from './profile-form'
 import { cardNames,moduleNames } from '@/lib/catalog'
 import { fullBackup,photoBackup,photoInfo } from '@/lib/photo-backup'
 import { z } from 'zod'
+import { exportCsv } from '@/lib/export'
 import { backupSchema } from '@/lib/schema'
 
 const download=(name:string,body:string,type:string)=>{
@@ -18,12 +19,6 @@ const download=(name:string,body:string,type:string)=>{
   a.href=url;a.download=name;a.click()
   setTimeout(()=>URL.revokeObjectURL(url),1500)
 }
-const csvCell=(value:unknown)=>{
-  let text=typeof value==='string'?value:JSON.stringify(value??'')
-  if(/^[=+\-@\t\r\n]/.test(text))text="'"+text
-  return '"'+text.replaceAll('"','""')+'"'
-}
-
 export function Settings() {
   const {profile,save,navigate,demo,notice}=useLife()
   const [tab,setTab]=useState('dashboard')
@@ -82,7 +77,7 @@ export function Privacy() {
           reader.onload=()=>resolve(String(reader.result).split(',')[1]??'')
           reader.readAsDataURL(blob)
         })
-        const parsed=photoBackup.safeParse({category:p.category,date:p.date,mime:blob.type,content})
+        const parsed=photoBackup.safeParse({category:p.category,date:p.date,bookKey:p.bookKey,mime:blob.type,content})
         if(!parsed.success)throw Error('Fotoğraf biçimi yedeğe uygun değil.')
         photos.push(parsed.data)
       }
@@ -105,6 +100,7 @@ export function Privacy() {
         const bytes=Uint8Array.from(atob(p.content),c=>c.charCodeAt(0))
         const form=new FormData()
         form.set('category',p.category);form.set('date',p.date)
+        if(p.bookKey)form.set('bookKey',p.bookKey)
         form.set('file',new Blob([bytes],{type:p.mime}),'fotoğraf')
         const response=await fetch('/api/photos',{method:'POST',body:form})
         if(!response.ok)throw Error('Fotoğraf yüklenemedi.')
@@ -118,7 +114,7 @@ export function Privacy() {
       <section className="card panel form-stack"><h2>Verileri dışa aktar</h2><p className="muted">JSON yedeği profil, hedef, rutin ve kayıtları içerir. Fotoğrafları dahil etmek için tam yedeği kullan.</p><div className="chip-row">
         <Button variant="outline" onClick={()=>download('reset-yedek-v1.json',JSON.stringify({version:1,data},null,2),'application/json')}><Download size={17}/> JSON yedeği</Button>
         {!demo&&<Button variant="outline" disabled={busy} onClick={()=>void exportFull()}><Download size={17}/> Fotoğraflarla tam yedek</Button>}
-        <Button variant="outline" onClick={()=>{const rows=[['Tarih','Parametre','Değer','Birim','Not'],...data.entries.map(e=>{const p=data.parameters.find(p=>p.id===e.parameterId);return [e.date,p?.name,e.value,p?.unit,e.note]})];download('reset-kayitlar.csv','\ufeff'+rows.map(r=>r.map(csvCell).join(',')).join('\r\n'),'text/csv')}}><Download size={17}/> CSV kayıtları</Button>
+        <Button variant="outline" onClick={()=>download('reset-kayitlar.csv',exportCsv(data),'text/csv')}><Download size={17}/> CSV kayıtları</Button>
       </div></section>
       <section className="card panel form-stack"><h2>Yedeği geri yükle</h2><p className="muted">Bu işlem mevcut takip kayıtlarının yerine yedektekileri yükler.</p><label>JSON dosyası<input type="file" accept=".json,application/json" onChange={e=>setFile(e.target.files?.[0]??null)}/></label>
         <Button disabled={!file||busy} onClick={()=>void restore()}>Yedeği yükle</Button>

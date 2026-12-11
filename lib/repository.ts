@@ -2,7 +2,7 @@ import 'server-only'
 import type { SupabaseClient } from '@supabase/supabase-js'
 import { emptyData, validValue, type Data, type DomainDocument, type Entry, type Mutation, type Parameter } from './schema'
 import { starterData } from './catalog'
-import { dayInZone,derivedParameter } from './tracking'
+import { dayInZone,derivedParameter,revisionSettings } from './tracking'
 
 export async function getProfile(client: SupabaseClient) {
   const { data,error } = await client.from('profiles').select('data').maybeSingle()
@@ -37,6 +37,7 @@ async function ownedParameter(client: SupabaseClient, id: string) {
 }
 async function checkDocumentLinks(client: SupabaseClient, doc: DomainDocument) {
   const links: [string | null, string][] = []
+  if(doc.kind==='workout'&&doc.data.restDay&&(doc.data.sets.length||doc.data.duration||doc.data.cardio))throw new InputError('Dinlenme gününde antrenman süresi ve setler boş olmalı.')
   if (doc.kind === 'reading') links.push([doc.data.book,'book'])
   if (doc.kind === 'workout') links.push([doc.data.plan,'plan'],...doc.data.sets.map(s=>[s.exercise,'exercise'] as [string,string]))
   if (doc.kind === 'plan') links.push(...doc.data.exercises.map(i=>[i,'exercise'] as [string,string]))
@@ -57,6 +58,11 @@ export async function mutate(client: SupabaseClient, op: Mutation) {
       if (op.rule && op.rule.parameterId !== op.value.id) throw new InputError('Hedef parametreyle eşleşmiyor.')
       const { data:existing,error } = await client.from('tracking_parameters').select('data').eq('id',op.value.id).maybeSingle()
       if(error) throw error
+      if(existing&&op.rule) {
+        const profile=await getProfile(client)
+        if(op.rule.effective<dayInZone(profile?.timezone)) throw new InputError('Geçmiş bir hedef değiştirilemez.')
+      }
+      if(op.value.trackingFrequency==='custom'&&!op.value.end) throw new InputError('Özel takip sıklığı için bitiş tarihi seç.')
       if(existing && (existing.data.kind !== op.value.kind || existing.data.multiple !== op.value.multiple)) {
         const {count,error} = await client.from('parameter_entries').select('id',{count:'exact',head:true}).eq('parameter_id',op.value.id)
         if(error) throw error
@@ -65,11 +71,11 @@ export async function mutate(client: SupabaseClient, op: Mutation) {
       response = await client.rpc('reset_save_parameter',{ p:op.value,r:op.rule ?? null }); break
     }
     case 'rule': {
-      await ownedParameter(client,op.value.parameterId)
+      const parameter = await ownedParameter(client,op.value.parameterId)
       const {data:profile} = await client.from('profiles').select('data').maybeSingle()
       if(op.value.effective < dayInZone(profile?.data.timezone)) throw new InputError('Yeni hedef için bugün veya ileride bir tarih seç.')
       const {data:existing} = await client.from('parameter_rules').select('id').eq('parameter_id',op.value.parameterId).eq('effective',op.value.effective).maybeSingle()
-      const value = { ...op.value,id:existing?.id ?? op.value.id }
+      const value = { ...op.value,...revisionSettings(parameter),id:existing?.id ?? op.value.id }
       response = await client.from('parameter_rules').upsert({ id:value.id,parameter_id:value.parameterId,effective:value.effective,data:value },{onConflict:'parameter_id,effective'}); break
     }
     case 'entry': {
@@ -79,9 +85,16 @@ export async function mutate(client: SupabaseClient, op: Mutation) {
       const value = op.value
       response = await client.from('parameter_entries').upsert({id:value.id,parameter_id:value.parameterId,record_date:value.date,occurred_at:value.timestamp,single_entry:!p.multiple,data:value}); break
     }
-    case 'document':
+    case 'document': {
       await checkDocumentLinks(client,op.value)
-      response = await client.from('domain_records').upsert({id:op.value.id,kind:op.value.kind,parent_id:op.value.parentId,record_date:op.value.date,data:op.value}); break
+      const doc = op.value
+      if(doc.kind==='book') {
+        const {data:existing,error}=await client.from('domain_records').select('data').eq('id',doc.id).maybeSingle()
+        if(error) throw error
+        doc.data.coverKey=existing?.data?.data?.coverKey ?? doc.id
+      }
+      response = await client.from('domain_records').upsert({id:doc.id,kind:doc.kind,parent_id:doc.parentId,record_date:doc.date,data:doc}); break
+    }
     case 'category':
       response = await client.from('categories').upsert({id:op.value.id,data:op.value}); break
     case 'parameterOrder':
@@ -99,7 +112,7 @@ export async function mutate(client: SupabaseClient, op: Mutation) {
       const data = op.value.data
       if (!data.profile) throw new InputError('Yedekte profil bulunamadı.')
       const parameters = new Map(data.parameters.map(p=>[p.id,p]))
-      if (data.entries.some(e=>!parameters.has(e.parameterId) || !validValue(parameters.get(e.parameterId)!,e.value)) ||
+      if (data.entries.some(e=>!parameters.has(e.parameterId) || !validValue({...parameters.get(e.parameterId)!,min:null,max:null,options:Array.isArray(e.value)?e.value:typeof e.value==='string'?[e.value]:[]},e.value)) ||
           data.rules.some(r=>!parameters.has(r.parameterId))) throw new InputError('Yedekte geçersiz parametre bağlantıları var.')
       const existing = new Map<string,string>()
       for (const collection of [data.categories,data.parameters,data.rules,data.entries,data.documents]) {
@@ -115,6 +128,7 @@ export async function mutate(client: SupabaseClient, op: Mutation) {
       }
       const documents = data.documents.map(doc=>{
         const base = { ...doc,id:existing.get(doc.id)!,parentId:doc.parentId ? existing.get(doc.parentId)! : null }
+        if(doc.kind==='book') return {...base,data:{...doc.data,coverKey:doc.data.coverKey??doc.id}}
         if(doc.kind==='reading') return {...base,data:{...doc.data,book:linked(doc.data.book,'book')}}
         if(doc.kind==='plan') return {...base,data:{...doc.data,exercises:doc.data.exercises.map(id=>linked(id,'exercise'))}}
         if(doc.kind==='workout') return {...base,data:{...doc.data,plan:doc.data.plan?linked(doc.data.plan,'plan'):null,sets:doc.data.sets.map(s=>({...s,exercise:linked(s.exercise,'exercise')}))}}

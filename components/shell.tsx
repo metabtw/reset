@@ -8,7 +8,7 @@ import { Button } from './ui/button'
 import { Modal } from './ui/dialog'
 import { icons, moduleIcons } from './icons'
 import { moduleNames } from '@/lib/catalog'
-import { dayInZone,parameterEnabled,ruleAt,scheduled } from '@/lib/tracking'
+import { parameterPrivate, dateLabel,dayInZone,dayStatus,parameterEnabled,ruleAt,scheduled,shift } from '@/lib/tracking'
 import { type Data,type Profile,type Mutation,type Parameter,type Entry,type DocumentKind,type DomainDocument } from '@/lib/schema'
 import { send } from '@/lib/client'
 import { QuickEntry } from './quick-entry'
@@ -50,7 +50,12 @@ export function AppShell({initial,email,demo=false,children}: {initial:Data;emai
   const profile = data.profile!
   const today = dayInZone(profile.timezone)
   const route = demo ? demoRoute : pathname.slice(1)
-  const due = data.parameters.filter(p=>p.reminder&&!p.private&&parameterEnabled(p,profile)&&scheduled(p,ruleAt(data.rules,p.id,today),today))
+  const due = data.parameters.filter(p=>p.reminder&&!parameterPrivate(p)&&parameterEnabled(p,profile)&&scheduled(p,ruleAt(data.rules,p.id,today),today))
+  const careDue=profile.modules.includes('personal-care')?data.documents.filter(doc=>
+    (doc.kind==='appointment'&&doc.date>=today&&doc.date<=shift(today,7))||
+    (doc.kind==='product'&&doc.data.replacement&&doc.data.replacement>=today&&doc.data.replacement<=shift(today,7))
+  ):[]
+  const dueCount=due.filter(p=>dayStatus(data,p,today)!=='complete').length+careDue.length
   const label = [...primary,...Object.entries(moduleNames)].find(([path])=>path===route)?.[1] ?? 'Profil'
   const initials = profile.name.split(/\s+/).slice(0,2).map(word=>word[0]).join('').toLocaleUpperCase('tr')
   const save = async (op:Mutation) => {
@@ -88,7 +93,7 @@ export function AppShell({initial,email,demo=false,children}: {initial:Data;emai
       <div className="workspace">
         <header className="topbar"><div className="desktop-breadcrumb"><span>Çalışma alanım</span><ChevronRight size={14}/><strong>{label}</strong></div><div className="mobile-brand"><Brand compact/><strong>RESET<span>.</span></strong></div>
           <div className="top-actions">{demo&&<span className="demo-tag">Örnek veriler</span>}
-            <button className="icon-button notification-button" type="button" aria-label="Hatırlatmalar" onClick={()=>setReminders(true)}><Bell size={19}/></button>
+            <button className="icon-button notification-button" type="button" aria-label="Hatırlatmalar" onClick={()=>setReminders(true)}><Bell size={19}/>{profile.reminders&&dueCount>0&&<span className="notification-dot" aria-label={dueCount+' hatırlatma'}/>}</button>
             <Button onClick={()=>open()} className="desktop-add"><Plus size={18}/> Veri Gir</Button>
           </div>
         </header>
@@ -101,8 +106,12 @@ export function AppShell({initial,email,demo=false,children}: {initial:Data;emai
       </nav>
       {quick && <QuickEntry key={quick.document?.id??quick.entry?.id??quick.parameter?.id??quick.kind??'menu'} initial={quick} onClose={()=>setQuick(null)} />}
       <Modal title="Hatırlatmalar" open={reminders} onClose={()=>setReminders(false)}>
-        {profile.reminders ? <div className="form-stack">{due.map(p=><div key={p.id} className="list-row"><span>{p.name}</span><strong>{p.reminder}</strong></div>)}
-          {!due.length&&<p className="muted">Planlanmış hatırlatma yok.</p>}</div> : <p className="muted">Hatırlatmalar kapalı.</p>}
+        {profile.reminders ? <div className="form-stack">{due.map(p=><button key={p.id} className="list-row item-button" onClick={()=>{setReminders(false);open({parameter:p})}}><span>{p.name}</span><strong>{p.reminder}</strong></button>)}
+          {careDue.map(doc=>doc.kind==='appointment'||doc.kind==='product'?<button key={doc.id} className="list-row item-button" onClick={()=>{setReminders(false);open({document:doc})}}>
+            <span>{doc.data.title}<small>{doc.kind==='appointment'?'Bakım randevusu':'Ürün yenileme'}</small></span>
+            <strong>{dateLabel(doc.kind==='product'?doc.data.replacement!:doc.date,'d MMM')}{doc.kind==='appointment'&&doc.data.time?' · '+doc.data.time:''}</strong>
+          </button>:null)}
+          {!due.length&&!careDue.length&&<p className="muted">Planlanmış hatırlatma yok.</p>}</div> : <p className="muted">Hatırlatmalar kapalı.</p>}
       </Modal>
       {toast && <div className="toast" role="status">{toast.text}{toast.undo&&<Button variant="outline" onClick={async()=>{try{await toast.undo?.();setToast({text:'İşlem geri alındı.'})}catch{setToast({text:'İşlem geri alınamadı.'})}}}><ChevronLeft size={14}/> Geri al</Button>}<button className="icon-button" onClick={()=>setToast(null)} aria-label="Bildirimi kapat"><X size={17}/></button></div>}
     </div>

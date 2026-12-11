@@ -15,3 +15,5 @@
 | `RESET_ENABLE_DEMO` | Set to `0` on personal deployments. Use `1` to expose a synthetic, in-memory preview. |
 
 The Vercel request body limit applies. The photo API accepts JPEG, PNG and WebP up to 4 MiB. JSON restore accepts up to 4 MB. No persistent application filesystem is required. V1 exports database records. V2 includes private photos. The browser restores each attachment separately and accepts JSON files up to 60 MB, subject to the 4 MB database payload limit.
+
+To verify the deployed service against a disposable Supabase project, set the `RESET_TEST_SUPABASE_*` variables described in the README and `RESET_TEST_URL` to the app URL. With `RESET_TEST_STORAGE=1`, the Playwright suite covers authorization, book covers, signed URLs, backups, and account deletion. Run the synthetic demo tests in a preview that enables `RESET_ENABLE_DEMO=1`.

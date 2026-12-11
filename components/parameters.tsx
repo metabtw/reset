@@ -8,7 +8,7 @@ import { Empty,PageTitle } from './page-parts'
 import { getIcon } from './icons'
 import { categoryNames,kindNames,newParameter,newRule,periodNames,aggregationNames,operatorNames,routineNames,weekdays } from '@/lib/catalog'
 import { parameterSchema,ruleSchema,type Parameter,type Rule } from '@/lib/schema'
-import { dateLabel,ruleAt } from '@/lib/tracking'
+import { dateLabel,revisionAt,revisionSettings,ruleAt } from '@/lib/tracking'
 import { ValueInput } from './quick-entry'
 
 const options = (values:Record<string,string>) => Object.entries(values).map(([key,label])=><option key={key} value={key}>{label}</option>)
@@ -20,12 +20,28 @@ function RuleFields({rule,onChange,minDate}:{rule:Rule;onChange:(rule:Rule)=>voi
       <label>Geçerlilik başlangıcı<input required min={minDate} type="date" value={rule.effective} onChange={e=>set('effective',e.target.value)}/></label>
       <label>Geçerlilik bitişi<input type="date" min={rule.effective} value={rule.until??''} onChange={e=>set('until',e.target.value||null)}/></label>
       <label>Hedef operatörü<select value={rule.operator} onChange={e=>set('operator',e.target.value as Rule['operator'])}>{options(operatorNames)}</select></label>
-      <label>Hedef sıklığı<select value={rule.period} onChange={e=>set('period',e.target.value as Rule['period'])}>{options(periodNames)}</select></label>
+      <label>Hedef sıklığı<select value={rule.period} onChange={e=>onChange({...rule,period:e.target.value as Rule['period'],weekdayTargets:e.target.value==='daily'?rule.weekdayTargets:[]})}>{options(periodNames)}</select></label>
       {!['complete','none'].includes(rule.operator)&&<label>Hedef değer<input type="number" step="any" required value={rule.target??''} onChange={e=>set('target',num(e.target.value))}/></label>}
       {rule.operator==='between'&&<label>Hedef üst değer<input type="number" step="any" required value={rule.upper??''} onChange={e=>set('upper',num(e.target.value))}/></label>}
       {rule.period==='custom'&&<><label>Aralık başlangıcı<input required type="date" value={rule.rangeStart??''} onChange={e=>set('rangeStart',e.target.value||null)}/></label><label>Aralık bitişi<input required type="date" value={rule.rangeEnd??''} onChange={e=>set('rangeEnd',e.target.value||null)}/></label></>}
     </div>
     <fieldset><legend className="muted">Planlanan günler</legend><div className="chip-row">{[1,2,3,4,5,6,0].map(i=><Button key={i} type="button" aria-pressed={rule.days.includes(i)} variant={rule.days.includes(i)?'default':'outline'} onClick={()=>set('days',rule.days.includes(i)?rule.days.filter(day=>day!==i):[...rule.days,i])}>{weekdays[i]}</Button>)}</div></fieldset>
+    {rule.period==='daily'&&<details className="form-stack">
+      <summary>Günlere özel hedefler</summary>
+      <p className="muted">Bir gün için özel hedef tanımlamadığında genel günlük hedef geçerli olur.</p>
+      {(rule.weekdayTargets??[]).map(entry=>{
+        const update=(patch:Partial<typeof entry>)=>set('weekdayTargets',rule.weekdayTargets?.map(item=>item.day===entry.day?{...item,...patch}:item))
+        return <div className="card panel form-grid" key={entry.day}>
+          <div className="card-title wide"><strong>{weekdays[entry.day]}</strong><Button type="button" variant="ghost" onClick={()=>set('weekdayTargets',rule.weekdayTargets?.filter(t=>t.day!==entry.day))}>Kaldır</Button></div>
+          <label>Operatör<select aria-label={weekdays[entry.day]+' hedef operatörü'} value={entry.operator} onChange={e=>update({operator:e.target.value as Rule['operator']})}>{options(operatorNames)}</select></label>
+          {!['complete','none'].includes(entry.operator)&&<label>Değer<input aria-label={weekdays[entry.day]+' hedef değeri'} type="number" step="any" required value={entry.target??''} onChange={e=>update({target:num(e.target.value)})}/></label>}
+          {entry.operator==='between'&&<label>En yüksek değer<input type="number" step="any" required value={entry.upper??''} onChange={e=>update({upper:num(e.target.value)})}/></label>}
+        </div>
+      })}
+      <label>Özel hedef günü<select value="" onChange={e=>{if(e.target.value!=='')set('weekdayTargets',[...(rule.weekdayTargets??[]),{day:Number(e.target.value),operator:rule.operator,target:rule.target,upper:rule.upper}])}}>
+        <option value="">Gün ekle</option>{[1,2,3,4,5,6,0].filter(day=>rule.days.includes(day)&&!rule.weekdayTargets?.some(t=>t.day===day)).map(day=><option value={day} key={day}>{weekdays[day]}</option>)}
+      </select></label>
+    </details>}
   </>
 }
 
@@ -37,11 +53,11 @@ function ParameterEditor({initial,isNew,onClose}:{initial:Parameter;isNew:boolea
   const [message,setMessage] = useState('')
   const [busy,setBusy] = useState(false)
   const set = <Key extends keyof Parameter>(key:Key,value:Parameter[Key]) => setP({...p,[key]:value})
-  const locked = data.entries.some(e=>e.parameterId===p.id)
+  const locked = data.entries.some(e=>e.parameterId===p.id) || ['sleep-minutes','reading-pages','reading-minutes','workout-sessions'].includes(p.template??'')
   const submit = async (e:FormEvent) => {
     e.preventDefault();setMessage('')
     const candidate = parameterSchema.safeParse({...p,options:choices.split('\n').map(s=>s.trim()).filter(Boolean)})
-    const revision = isNew?ruleSchema.safeParse(rule):undefined
+    const revision = isNew?ruleSchema.safeParse({...rule,...revisionSettings(p)}):undefined
     if(!candidate.success||revision?.success===false) {setMessage(candidate.error?.issues[0]?.message??revision?.error?.issues[0]?.message??'Alanları kontrol et.');return}
     setBusy(true)
     try{await save({action:'parameter',value:candidate.data,rule:revision?.data});notice('Parametre kaydedildi.');onClose()}
@@ -73,7 +89,7 @@ function ParameterEditor({initial,isNew,onClose}:{initial:Parameter;isNew:boolea
         <label>Hatırlatma saati<input type="time" value={p.reminder??''} onChange={e=>set('reminder',e.target.value||null)}/></label>
         <label>Rutin<select value={p.routine??''} onChange={e=>set('routine',(e.target.value||null) as Parameter['routine'])}><option value="">Rutin dışı</option>{options(routineNames)}</select></label>
         <label>Öncelik<input type="number" min="0" max="10000" value={p.priority} onChange={e=>set('priority',Number(e.target.value))}/></label>
-        {([['pinned','Panoda göster'],['scored','Günlük ilerlemeye kat'],['private','Özel takip'],['multiple','Günde birden fazla kayıt']] as const).map(([key,label])=><label key={key} className="check-label"><input type="checkbox" disabled={key==='multiple'&&locked} checked={p[key]} onChange={e=>set(key,e.target.checked)}/>{label}</label>)}
+        {([['pinned','Panoda göster'],['scored','Günlük ilerlemeye kat'],['private','Özel takip'],['multiple','Günde birden fazla kayıt']] as const).map(([key,label])=><label key={key} className="check-label"><input type="checkbox" disabled={(key==='multiple'&&locked)||(key==='private'&&p.category==='private')} checked={p[key]} onChange={e=>set(key,e.target.checked)}/>{label}</label>)}
       </div>
       <label className="check-label"><input type="checkbox" checked={p.defaultValue!==null} onChange={e=>set('defaultValue',e.target.checked?(p.kind==='boolean'?true:p.kind==='multiple'?[]:p.kind==='rating'?1:['date','time','text','single'].includes(p.kind)?'':0):null)}/> Varsayılan değer kullan</label>
       {p.defaultValue!==null&&<ValueInput parameter={{...p,options:choices.split('\n').filter(Boolean)}} value={p.defaultValue} onChange={v=>set('defaultValue',v)}/>}
@@ -87,7 +103,7 @@ function ParameterEditor({initial,isNew,onClose}:{initial:Parameter;isNew:boolea
 function RuleEditor({p,onClose}:{p:Parameter;onClose:()=>void}) {
   const {data,today,save,notice} = useLife()
   const history=data.rules.filter(r=>r.parameterId===p.id).sort((a,b)=>b.effective.localeCompare(a.effective))
-  const [rule,setRule]=useState<Rule>({...ruleAt(data.rules,p.id,today)??newRule(p,today),id:crypto.randomUUID(),effective:today,until:null})
+  const [rule,setRule]=useState<Rule>(()=>({...revisionAt(data.rules,p.id,today)??newRule(p,today),...revisionSettings(p),id:crypto.randomUUID(),effective:today,until:null}))
   const [message,setMessage]=useState('')
   const [busy,setBusy]=useState(false)
   const submit=async(e:FormEvent)=>{
@@ -139,7 +155,7 @@ export function Parameters({initialCategory}:{initialCategory?:string}) {
           <button className="icon-button" aria-label={p.name+' hedefi ve planı'} onClick={()=>setRevision(p)}><SlidersHorizontal size={16}/></button>
           <button className="icon-button" aria-label="Yukarı taşı" disabled={index===0} onClick={()=>void move(p,-1)}><ArrowUp size={15}/></button>
           <button className="icon-button" aria-label="Aşağı taşı" disabled={index===filtered.length-1} onClick={()=>void move(p,1)}><ArrowDown size={15}/></button>
-          <button className="icon-button" aria-label={p.archivedOn?'Arşivden çıkar':'Arşivle'} onClick={()=>void save({action:'parameter',value:{...p,archivedOn:p.archivedOn?null:today}}).catch(e=>notice(e.message))}><Archive size={16}/></button>
+          <button className="icon-button" aria-label={p.archivedOn?'Arşivden çıkar':'Arşivle'} onClick={()=>void save({action:'parameter',value:{...p,archivedOn:p.archivedOn?null:today,archiveHistory:p.archivedOn&&p.archivedOn<today?[...(p.archiveHistory??[]),{start:p.archivedOn,end:today}]:p.archiveHistory}}).catch(e=>notice(e.message))}><Archive size={16}/></button>
         </div>
       </div>})}
       {!filtered.length&&<Empty>Bu görünümde parametre yok.</Empty>}

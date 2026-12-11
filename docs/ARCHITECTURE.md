@@ -1,0 +1,7 @@
+# Architecture
+
+Next.js App Router serves a Turkish application shell. Protected server layouts and API handlers verify the Supabase user before loading records. Supabase RLS is the final authorization boundary. React client views only keep the current session's data in memory. Demo fixtures are isolated from authentication and enabled only by an explicit configuration flag.
+
+The tracking engine stores parameter metadata separately from dated target and schedule revisions and observations. Parameter kinds drive validation and form selection. Domain views map templates to the same engine rather than copying totals. Typed compound values are reserved for user-configurable notes and discrete domain records. Calendar and analytics derive results from dated records and the revision in effect. Use IANA timezones for date cutoffs and offset-aware instants for sleep calculations.
+
+The implementation follows the App Router, shadcn/ui, Supabase SSR and service worker deployment documentation. [Next.js](https://nextjs.org/docs/app) · [shadcn/ui](https://ui.shadcn.com/docs/installation/next) · [Supabase SSR](https://supabase.com/docs/guides/auth/server-side/creating-a-client) · [Storage RLS](https://supabase.com/docs/guides/storage/security/access-control) · [Next.js PWA](https://nextjs.org/docs/app/guides/progressive-web-apps) · [Vercel](https://vercel.com/docs/frameworks/full-stack/nextjs)
